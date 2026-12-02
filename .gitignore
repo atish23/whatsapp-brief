@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+unread_snapshot.json
+.DS_Store
