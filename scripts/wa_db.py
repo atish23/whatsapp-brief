@@ -443,8 +443,8 @@ def render(chat, msgs, first, clip=400, mx=250, total_hint=None):
 
 def gallery(items, outd):
     """items: [(thumb, full, label)] -> small self-contained HTML strip. Thumbs only (~10 KB each): the chat widget
-    truncates large files, which broke an earlier version that embedded full-size images. Click = data-hermes-send
-    asks the agent to show the full image in chat (MEDIA:<path>)."""
+    truncates large files, which broke an earlier version that embedded full-size images. In chat UIs that support it
+    (e.g. Hermes `data-hermes-send`), a click asks the agent to show the full image; elsewhere the attribute is ignored."""
     import base64, html
     def uri(f, maxpx):
         tmp = f + f".{maxpx}.jpg"
@@ -634,12 +634,12 @@ def main():
         # 3. top media
         media = sorted([(score(m), c, m) for c, m in new if m["t"] in (1, 2, 11, 13, 20) and score(m) >= 2],
                        key=lambda r: -r[0])[:6]
-        p("\n## TOP MEDIA by reactions/replies (render the gallery line with ::preview, see SKILL)")
+        p("\n## TOP MEDIA by reactions/replies (gallery= is an HTML thumbnail strip; see SKILL.md for how to show it)")
         gal = []
         for sc, c, m in media:
             path = os.path.join(BASE, "Message", m["path"]) if m["path"] else None
             ok = path and os.path.exists(path)
-            if ok:  # copy to a space-free path so the chat UI can render it via MEDIA:
+            if ok:  # copy to a space-free path (the container path has spaces) so chat UIs and `open` handle it
                 import shutil
                 outd = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wa_media")
                 os.makedirs(outd, exist_ok=True)
@@ -657,7 +657,7 @@ def main():
         if not media:
             p("- none with 2+ reactions/replies")
         elif gal:
-            p(f"gallery=::preview{{file=\"{gallery(gal[:4], os.path.dirname(gal[0][1]))}\"}}")
+            p(f"gallery={gallery(gal[:4], os.path.dirname(gal[0][1]))}")
         # 4. transcripts
         if not no_tx:
             p("\n## TRANSCRIPTS")

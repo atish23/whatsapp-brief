@@ -7,11 +7,12 @@ python3 wa.py list                # Unread chip vs rows (cross-check of `wa_db.p
 python3 wa.py skip "<chat>"       # open chat == mark read
 python3 wa.py read "<chat>" N     # open (verifies header), scroll back N messages (marks read)
 python3 wa.py read-open           # unread part of the currently open chat
-python3 wa.py send "<search text>" "<text>" --expect "<header>"   # approved messages only (see SKILL.md Replying)
+python3 wa.py send "<search text>" "<text>" --expect "<header>"   # approved messages only (see SKILL.md, step 4)
 ```
 
 ## Opening chats and sending (verified)
-- Open chats through sidebar search, not by scrolling: click statictext `Search` (id `TokenizedSearchBar_TextView`),
+- Open chats through sidebar search, not by scrolling: click statictext `Search` with `nth: 0` (id `TokenizedSearchBar_TextView`;
+  any visible message bubble containing the word "Search" also matches, which makes the step fail as ambiguous),
   cmd+a, `type_text` the name, then click the result button (id `ChatListSearchView_Chat…`) and poll the header for up to 8 s.
   Scrolling the virtualized list to find a chat costs dozens of CLI calls and took minutes on a long list.
 - Leave search with the `Close search` button (id `TokenizedSearchBar_DeleteButton`). Escape closes the open chat. Clearing the
@@ -26,7 +27,8 @@ python3 wa.py send "<search text>" "<text>" --expect "<header>"   # approved mes
   hang can't stall the whole turn.
 
 ## Verified UI facts
-- Use the shell `cua-driver` CLI, not the `computer_use` tool (that costs ~10k tokens per capture and vision gets rate-limited).
+- Drive the app through the `cua-driver` CLI (accessibility tree), not screenshot-based computer use: a screenshot capture costs
+  ~10k tokens and vision gets rate-limited. Install: see https://github.com/trycua/cua. It needs Accessibility permission.
 - `cua-driver call get_window_state` returns `tree_markdown`. Chat rows: `Message from <sender>, <text>, <time>, Received in <chat>`.
 - Each CLI call is a separate process: element tokens don't survive, and `scroll`/`click` outside `run_steps` fail with
   `window_never_read`. Use ONE `run_steps` call per action, targeting by role + name (a case-insensitive substring; multiple matches => the step fails).
@@ -41,5 +43,6 @@ python3 wa.py send "<search text>" "<text>" --expect "<header>"   # approved mes
 - Custom row actions (`read`, `archive`) aren't accepted by click. Marking read == opening.
 - "Syncing paused. Open WhatsApp on your phone" = recent messages missing locally (true for the DB too).
 - Never type in the compose box except through `wa.py send` with user-approved text. Never tap Block/Continue/links in business chats.
-- Don't `pkill -f "python3 -"` (it hits the Hermes gateway). Avoid pixel coordinates (window size changes).
+- Kill stuck runs by PID, never with broad patterns like `pkill -f "python3 -"` (that can hit your agent's own processes).
+  Avoid pixel coordinates (window size changes).
 - Split the tree into items before regexing (labels contain newlines).
