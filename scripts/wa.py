@@ -165,7 +165,7 @@ def open_chat_search(name, timeout=12):
     if hits:
         m = re.search(r'\) \((.*?)\) \[id=ChatListSearchView', hits[0].split("\n")[-1] if False else hits[0], re.S)
         label = _clean(m.group(1)) if m else name
-        _steps([{"click": {"role": "button", "name": label}}])
+        _steps([{"click": {"role": "button", "name": label, "nth": 0}}])  # nth 0: a chat + a message hit can both match
         end = time.time() + timeout
         while time.time() < end:
             time.sleep(1)

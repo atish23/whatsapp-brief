@@ -90,6 +90,8 @@ Flags: G group, C community, M muted, A archived. Voice notes have no transcript
 - **After an interrupted send** the effect is unknown. Check `wa_db.py read <pk> --last 2` before any retry, because a blind
   retry can double-send.
 - **Test sends.** Use the self-chat: search for your own name, and its header is `You`.
+- **cua-driver not running.** `wa.py` then hangs. Start `cua-driver serve --socket ~/Library/Caches/cua-driver/cua-driver.sock` in the background; if it reports `permissions_pending`, the user must grant Accessibility/Screen Recording. After a timeout, check `wa_db.py read <pk> --last 2` before retrying.
+- **Search hits.** Results can include message hits labelled with the chat name, so the chat click uses `nth: 0`. If the header stays on another chat, open it by hand and rerun `send` (it skips search when the header already matches).
 - UI details (search-bar quirks, Escape closing chats, cua-driver hangs) are in `references/ui-automation.md`. Database
   schema and protobuf decoding are in `references/chatstorage-schema.md`.
 
