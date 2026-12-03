@@ -8,7 +8,7 @@ STATE-CHANGING (marks a chat read):  read "<chat>" [N]   open chat, scroll back 
 SENDING:    send "<chat>" "<text>" [--expect "<header>"]   ONLY after the user approved the exact text and chat.
 NEVER open a chat to "mark it read" before you have read it: WhatsApp then forgets where the unread part started.
 """
-import json, re, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 
 APP = "WhatsApp"
 LRM = "\u200e"
@@ -16,8 +16,17 @@ SNAP = "unread_snapshot.json"
 
 
 # ------------------------------------------------------------------ plumbing
+SOCK = os.path.expanduser("~/Library/Caches/cua-driver/cua-driver.sock")
+
+
 def _run(*a, timeout=90):
-    return subprocess.run(["cua-driver", *a], capture_output=True, text=True, timeout=timeout).stdout
+    out = subprocess.run(["cua-driver", *a], capture_output=True, text=True, timeout=timeout)
+    if "daemon is not running" in out.stdout + out.stderr:  # the daemon dies with the shell that started it
+        subprocess.Popen(["cua-driver", "serve", "--socket", SOCK], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        time.sleep(3)
+        out = subprocess.run(["cua-driver", *a], capture_output=True, text=True, timeout=timeout)
+    return out.stdout
 
 
 def _js(out):
@@ -153,6 +162,9 @@ def header(tree=None):
 def open_chat_search(name, timeout=12):
     """Fast path: type `name` into the sidebar Search field, click the matching result, poll the header.
     A few CLI calls instead of scrolling the whole list (scrolling took minutes on a long list). Search is cleared after."""
+    # With the Unread filter on, search only covers unread chats ("Search unread chats"): switch to All first.
+    if "ChatListFilterAction_All" in state()["tree_markdown"]:
+        _steps([{"click": {"role": "button", "name": "All", "nth": 0}}]); time.sleep(0.8)
     # nth 0 = the sidebar search bar (a message bubble containing the word "Search" also matches the name)
     r = _steps([{"click": {"role": "statictext", "name": "Search", "nth": 0}}, {"hotkey": {"keys": ["cmd", "a"]}},
                 {"type_text": {"text": name}}])
@@ -337,50 +349,78 @@ def _row_desc(item):
     return _clean(m.group(1)).lower() if m else ""
 
 
-def mark_read(dry=False, max_pages=6):
-    """Open (= mark read) every unread chat whose whole unread span was in the last brief (`wa_db.py readable`).
-    Rows are clicked straight from the Unread view in ONE run_steps per page (no typing); a name that matches
-    0 or 2+ rendered rows falls back to search + header check. Closes the chat at the end so messages arriving
-    later are NOT auto-read. Verifies via the DB."""
+SELECT_JS = r"""
+const NAMES = %s;   // [] = press "Read all" (every unread chat is covered by the brief)
+const clean = s => (s || "").replace(/[\u200e\u2068\u2069]/g, "").trim();
+const app = await cua.getApp("WhatsApp");
+const st = await app.getState();
+const exact = async (role, label) => (await app.query({role, name: label})).filter(e => clean(e.label) === label);
+const [more] = await exact("button", "More");          // the "..." left of the "Chats" heading (TabBarButton_More)
+if (!more) return {ok: false, why: "no More button"};
+await cua.call("click", {element_token: more.element_token});
+await cua.sleep(800);
+const [sel] = await exact("menuitem", "Select chats");
+if (!sel) return {ok: false, why: "no Select chats item"};
+// menu items of a popup can only be picked in foreground mode (WhatsApp is fronted for a moment)
+await cua.call("click", {element_token: sel.element_token, delivery_mode: "foreground", window_id: st.window_id});
+await cua.sleep(1000);
+const done = async () => { const [d] = await exact("button", "Done"); if (d) await cua.call("click", {element_token: d.element_token}); };
+let btn;
+if (NAMES.length === 0) {
+  [btn] = await exact("button", "Read all");
+} else {
+  for (const n of NAMES) {
+    const rows = (await app.query({role: "button", name: n})).filter(e => clean(e.label).toLowerCase().includes(n.toLowerCase()));
+    if (rows.length !== 1) { await done(); return {ok: false, why: "row not unique/visible: " + n}; }
+    await cua.call("click", {element_token: rows[0].element_token});
+    await cua.sleep(300);
+  }
+  [btn] = await exact("button", "Read");
+}
+if (!btn || !btn.enabled) { await done(); return {ok: false, why: "Read button missing/disabled"}; }
+await cua.call("click", {element_token: btn.element_token});
+await cua.sleep(1200);
+await done();   // Read/Read all normally leaves selection mode by itself
+return {ok: true, mode: NAMES.length ? "selected" : "read all"};
+"""
+
+
+def _select_read(names):
+    """Unread view -> More (...) -> Select chats -> select `names` -> Read  (names=[] -> Read all). One run_script call."""
+    out = _run("call", "run_script", json.dumps({"script": SELECT_JS % json.dumps(names, ensure_ascii=False),
+                                                 "timeout_ms": 60000}), timeout=90)
+    d = _js(out)
+    return d.get("value") or {"ok": False, "why": (d.get("error") or {}).get("message", "run_script failed")[:200]}
+
+
+def mark_read(dry=False):
+    """Mark read every unread chat whose whole unread span was in the last brief (`wa_db.py readable`), using
+    WhatsApp's own multi-select: Unread tab -> More (...) -> Select chats -> Read all (if the brief covered every
+    unread chat) or tick just those rows -> Read. No chat is opened. Fallback: open each chat via search, then
+    Chat > Close Chat. Verifies via the DB."""
     r = _db("readable")
     if r.get("error") or not r.get("ok"):
         return {"marked": [], "skipped": r.get("skip", []), "note": r.get("error") or "nothing safe to mark"}
-    todo = {c["name"]: c for c in r["ok"]}
+    ok = r["ok"]
+    chip_n = show_unread_view()
     if dry:
-        return {"would_mark": list(todo), "skipped": r["skip"]}
-    show_unread_view()
-    clicked, fallback = [], []
-    for _ in range(max_pages):
-        items = _chat_items(state()["tree_markdown"])
-        descs = [_row_desc(i) for i in items]
-        steps = []
-        for name in list(todo):
-            n = sum(name.lower() in d for d in descs)
-            if n == 1:
-                steps.append({"click": {"role": "button", "name": name}})
-                clicked.append(todo.pop(name))
-            elif n > 1:
-                fallback.append(todo.pop(name))
-        if steps:
-            _steps(steps)
-            time.sleep(1.0)
-        if not todo:
-            break
-        before = descs
-        scroll_list("down", 3); time.sleep(0.9)
-        if [_row_desc(i) for i in _chat_items(state()["tree_markdown"])] == before:
-            break
-    fallback += list(todo.values())
-    for c in fallback:
-        h = open_chat_search(c["name"])
-        if h and h.lower() == c["name"].lower():
-            clicked.append(c)
-    pid, wid = find_window()
-    _run("call", "invoke_menu", json.dumps({"pid": pid, "window_id": wid, "path": [LRM + "Chat", LRM + "Close Chat"]}))
-    time.sleep(2.5)
-    still = {c["pk"] for c in _db("readable").get("ok", [])}
-    return {"marked": [c["name"] for c in clicked if c["pk"] not in still],
-            "failed": [c["name"] for c in r["ok"] if c["pk"] in still], "skipped": r["skip"]}
+        return {"would_mark": [c["name"] for c in ok], "skipped": r["skip"], "unread_chip": chip_n,
+                "mode": "read all" if chip_n == len(ok) and not r["skip"] else "select"}
+    if not chip_n:
+        return {"marked": [], "skipped": r["skip"], "note": "Unread chip is 0 in the app"}
+    use_all = chip_n == len(ok) and not r["skip"]
+    res = _select_read([] if use_all else [c["name"] for c in ok])
+    time.sleep(2)
+    left = [c for c in ok if c["pk"] in {x["pk"] for x in _db("readable").get("ok", [])}]
+    if left:  # fallback: opening a chat also marks it read
+        for c in left:
+            open_chat_search(c["name"])
+        pid, wid = find_window()
+        _run("call", "invoke_menu", json.dumps({"pid": pid, "window_id": wid, "path": [LRM + "Chat", LRM + "Close Chat"]}))
+        time.sleep(2.5)
+        left = [c for c in ok if c["pk"] in {x["pk"] for x in _db("readable").get("ok", [])}]
+    return {"marked": [c["name"] for c in ok if c not in left], "failed": [c["name"] for c in left],
+            "mode": res.get("mode") if res.get("ok") else "fallback (" + res.get("why", "") + ")", "skipped": r["skip"]}
 
 
 if __name__ == "__main__":

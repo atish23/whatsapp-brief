@@ -70,10 +70,10 @@ timeout 150 python3 $S/wa.py send "<search text>" "<one-line message>" --expect 
    - Report `ok: True`, or the `why`.
 
 5. Marking read (optional; do it when the user wants chats cleared after the brief): after you've read the brief and
-   written the summary, run `timeout 150 python3 $S/wa.py mark-read` once and report `marked` / `skipped`. It only opens
+   written the summary, run `timeout 150 python3 $S/wa.py mark-read` once and report `marked` / `skipped`. It only marks
    chats whose whole unread span was in the last brief (saved to `$TMPDIR/wa_brief_state.json`). Messages that arrived
-   later, truncated chats (`--max`) and chats marked unread by hand stay unread. It closes the chat at the end, because an
-   open chat auto-reads new messages.
+   later, truncated chats (`--max`) and chats marked unread by hand stay unread. It uses WhatsApp's
+   own Select chats -> Read all / Read, so no chat is opened.
 
 ## Reading the output
 `## <chat> [pk N G|C|M|A] unread=K`, day lines like `[Wed 02 Dec]`, `HH:MM Sender: text {❤️3 😂2 ↩4}`, and the
@@ -97,8 +97,11 @@ Flags: G group, C community, M muted, A archived. Voice notes have no transcript
 - **After an interrupted send** the effect is unknown. Check `wa_db.py read <pk> --last 2` before any retry, because a blind
   retry can double-send.
 - **Test sends.** Use the self-chat: search for your own name, and its header is `You`.
-- **Marking read = opening.** cua-driver can't invoke the chat rows' custom `read` action, and there's no "mark all read"
-  menu, so `mark-read` clicks rows in the Unread view. Never write the unread count to the database: it doesn't sync to the phone.
+- **Marking read.** `mark-read` starts with All -> Unread and reads the chip (0 = nothing to do), then presses `More`
+  (the "..." left of the "Chats" heading, id `TabBarButton_More`) -> `Select chats` -> `Read all` when the brief covered
+  every unread chat, otherwise ticks just those rows -> `Read`. No chat is opened. The popup item needs a foreground click,
+  so WhatsApp comes to the front for a moment. Never write the unread count to the database: it doesn't sync to the phone.
+- **Search inside the Unread filter only finds unread chats**, so the sender switches to All before searching.
 - **cua-driver not running.** `wa.py` then hangs. Start `cua-driver serve --socket ~/Library/Caches/cua-driver/cua-driver.sock` in the background; if it reports `permissions_pending`, the user must grant Accessibility/Screen Recording. After a timeout, check `wa_db.py read <pk> --last 2` before retrying.
 - **Search hits.** Results can include message hits labelled with the chat name, so the chat click uses `nth: 0`. If the header stays on another chat, open it by hand and rerun `send` (it skips search when the header already matches).
 - UI details (search-bar quirks, Escape closing chats, cua-driver hangs) are in `references/ui-automation.md`. Database
