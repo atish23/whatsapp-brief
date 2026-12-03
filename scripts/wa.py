@@ -324,6 +324,65 @@ def send(name, text, expect=None):
     return {"ok": False, "why": "Send pressed but message not seen in DB within 10 s; check the app"}
 
 
+# ------------------------------------------------------------------ mark read (after the user got the brief)
+def _db(*args):
+    import subprocess as sp
+    out = sp.run(["python3", __file__.replace("wa.py", "wa_db.py"), *args], capture_output=True, text=True).stdout
+    return json.loads(out[out.find("{"):] or "{}")
+
+
+def _row_desc(item):
+    head = item.split("\n", 1)[0]
+    m = re.search(r'" \((.*?)\) \[help=', head) or re.search(r'" \((.*?)\)\s*$', head)
+    return _clean(m.group(1)).lower() if m else ""
+
+
+def mark_read(dry=False, max_pages=6):
+    """Open (= mark read) every unread chat whose whole unread span was in the last brief (`wa_db.py readable`).
+    Rows are clicked straight from the Unread view in ONE run_steps per page (no typing); a name that matches
+    0 or 2+ rendered rows falls back to search + header check. Closes the chat at the end so messages arriving
+    later are NOT auto-read. Verifies via the DB."""
+    r = _db("readable")
+    if r.get("error") or not r.get("ok"):
+        return {"marked": [], "skipped": r.get("skip", []), "note": r.get("error") or "nothing safe to mark"}
+    todo = {c["name"]: c for c in r["ok"]}
+    if dry:
+        return {"would_mark": list(todo), "skipped": r["skip"]}
+    show_unread_view()
+    clicked, fallback = [], []
+    for _ in range(max_pages):
+        items = _chat_items(state()["tree_markdown"])
+        descs = [_row_desc(i) for i in items]
+        steps = []
+        for name in list(todo):
+            n = sum(name.lower() in d for d in descs)
+            if n == 1:
+                steps.append({"click": {"role": "button", "name": name}})
+                clicked.append(todo.pop(name))
+            elif n > 1:
+                fallback.append(todo.pop(name))
+        if steps:
+            _steps(steps)
+            time.sleep(1.0)
+        if not todo:
+            break
+        before = descs
+        scroll_list("down", 3); time.sleep(0.9)
+        if [_row_desc(i) for i in _chat_items(state()["tree_markdown"])] == before:
+            break
+    fallback += list(todo.values())
+    for c in fallback:
+        h = open_chat_search(c["name"])
+        if h and h.lower() == c["name"].lower():
+            clicked.append(c)
+    pid, wid = find_window()
+    _run("call", "invoke_menu", json.dumps({"pid": pid, "window_id": wid, "path": [LRM + "Chat", LRM + "Close Chat"]}))
+    time.sleep(2.5)
+    still = {c["pk"] for c in _db("readable").get("ok", [])}
+    return {"marked": [c["name"] for c in clicked if c["pk"] not in still],
+            "failed": [c["name"] for c in r["ok"] if c["pk"] in still], "skipped": r["skip"]}
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
     if cmd == "list":
@@ -340,5 +399,7 @@ if __name__ == "__main__":
     elif cmd == "send":  # wa.py send "<chat>" "<one-line text>" [--expect "<exact header>"]
         exp = sys.argv[sys.argv.index("--expect") + 1] if "--expect" in sys.argv else None
         print(send(sys.argv[2], sys.argv[3], exp))
+    elif cmd == "mark-read":  # after the brief was delivered; --dry lists what would be marked
+        print(json.dumps(mark_read("--dry" in sys.argv), ensure_ascii=False))
     elif cmd == "skip":
         print("opened:", open_chat(sys.argv[2]))

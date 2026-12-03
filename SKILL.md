@@ -12,7 +12,7 @@ metadata:
 
 Reads WhatsApp Desktop's local SQLite database **read-only** and turns it into a short brief: action items, the crux
 of every chat, links worth opening, and the most-reacted memes. It never opens a chat while reading (nothing gets marked
-read), never writes to the database, and makes no network calls. Replies go through the WhatsApp app itself via
+read unless you run `mark-read` afterwards), never writes to the database, and makes no network calls. Replies go through the WhatsApp app itself via
 [cua-driver](https://github.com/trycua/cua), and only after the user approves the exact text.
 
 `SKILL_DIR` below means the folder containing this file. Typical installs: `~/.claude/skills/whatsapp-brief`
@@ -36,6 +36,7 @@ python3 $S/wa_db.py brief --day yesterday --out /tmp/wa.txt # a calendar day (to
 python3 $S/wa_db.py brief --since 24h --grep "<group>"      # rolling window, filtered by chat name
 python3 $S/wa_db.py read <pk|name> [--last N | --since 6h]  # one chat; an ambiguous name lists pks, so use the pk
   options: --ctx 2  --clip 400 (prose only; links never cut)  --max 250 (0 = all)  --include-spam  --no-transcript
+timeout 150 python3 $S/wa.py mark-read [--dry]                # after the brief: mark read the chats it fully covered
 timeout 150 python3 $S/wa.py send "<search text>" "<one-line message>" --expect "<exact chat header>"
 ```
 
@@ -68,6 +69,12 @@ timeout 150 python3 $S/wa.py send "<search text>" "<one-line message>" --expect 
    - Send only the exact text approved, only to the chats approved, one command per chat, always wrapped in `timeout`.
    - Report `ok: True`, or the `why`.
 
+5. Marking read (optional; do it when the user wants chats cleared after the brief): after you've read the brief and
+   written the summary, run `timeout 150 python3 $S/wa.py mark-read` once and report `marked` / `skipped`. It only opens
+   chats whose whole unread span was in the last brief (saved to `$TMPDIR/wa_brief_state.json`). Messages that arrived
+   later, truncated chats (`--max`) and chats marked unread by hand stay unread. It closes the chat at the end, because an
+   open chat auto-reads new messages.
+
 ## Reading the output
 `## <chat> [pk N G|C|M|A] unread=K`, day lines like `[Wed 02 Dec]`, `HH:MM Sender: text {❤️3 😂2 ↩4}`, and the
 `--- unread ---` divider. `{…}` = reactions + ↩ reply count. `↪Name: snippet | text` = a reply to that message.
@@ -90,6 +97,8 @@ Flags: G group, C community, M muted, A archived. Voice notes have no transcript
 - **After an interrupted send** the effect is unknown. Check `wa_db.py read <pk> --last 2` before any retry, because a blind
   retry can double-send.
 - **Test sends.** Use the self-chat: search for your own name, and its header is `You`.
+- **Marking read = opening.** cua-driver can't invoke the chat rows' custom `read` action, and there's no "mark all read"
+  menu, so `mark-read` clicks rows in the Unread view. Never write the unread count to the database: it doesn't sync to the phone.
 - **cua-driver not running.** `wa.py` then hangs. Start `cua-driver serve --socket ~/Library/Caches/cua-driver/cua-driver.sock` in the background; if it reports `permissions_pending`, the user must grant Accessibility/Screen Recording. After a timeout, check `wa_db.py read <pk> --last 2` before retrying.
 - **Search hits.** Results can include message hits labelled with the chat name, so the chat click uses `nth: 0`. If the header stays on another chat, open it by hand and rerun `send` (it skips search when the header already matches).
 - UI details (search-bar quirks, Escape closing chats, cua-driver hangs) are in `references/ui-automation.md`. Database

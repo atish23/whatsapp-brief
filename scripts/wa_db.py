@@ -19,7 +19,7 @@ Flags in `list`: G group, C community announcements, M muted, A archived, $ busi
 Unread boundary = the newest ZUNREADCOUNT incoming *countable* messages (WhatsApp stores a count, not a
 pointer). System events (type 6/10/59) don't count. If the app is not running / not syncing, the DB is stale.
 """
-import os, re, plistlib, sqlite3, subprocess, sys, time
+import json, os, re, plistlib, sqlite3, subprocess, sys, time
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 from datetime import datetime
 
@@ -500,6 +500,52 @@ def health():
         print("WARN: newest message is old; phone may not be syncing (open WhatsApp on the phone).")
 
 
+STATE = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wa_brief_state.json")
+
+
+def _incoming(msgs):
+    return [m["id"] for m in msgs if not m["me"] and m["t"] not in SYSTEM and m["t"] != 71]
+
+
+def save_brief_state(scope, mx):
+    """Remember exactly which incoming messages the brief showed, so `readable` can tell what is safe to mark read."""
+    st = {"at": time.time(), "chats": {}}
+    for c, msgs, first in scope:
+        body = msgs[first:]
+        st["chats"][str(c["pk"])] = {"name": c["name"], "ids": _incoming(body[-mx:] if mx else body),
+                                     "partial": bool(mx and len(body) > mx)}
+    json.dump(st, open(STATE, "w"), ensure_ascii=False)
+
+
+def readable(con, max_age=6 * 3600):
+    """Unread chats whose WHOLE unread span was shown in the last brief -> safe to mark read.
+    Skips: chats not in the brief, chats with messages that arrived after it, truncated chats, chats the user
+    marked unread by hand (ZUNREADCOUNT=-1, a reminder), and ghost counts (nothing real to read)."""
+    try:
+        st = json.load(open(STATE))
+    except Exception:
+        return {"ok": [], "skip": [], "error": "no brief state; run brief first"}
+    if time.time() - st["at"] > max_age:
+        return {"ok": [], "skip": [], "error": "brief is older than 6 h; run brief again"}
+    ok, skip = [], []
+    for c in chats(True):
+        if c["unread"] < 0:
+            skip.append({"name": c["name"], "why": "marked unread by hand"}); continue
+        msgs, first = unread_slice(con, c, 0)
+        if c.get("system_only") or c.get("after_me"):
+            continue
+        b = st["chats"].get(str(c["pk"]))
+        if not b:
+            skip.append({"name": c["name"], "why": "not in the brief"}); continue
+        if b["partial"]:
+            skip.append({"name": c["name"], "why": "brief was truncated"}); continue
+        new = set(_incoming(msgs[first:])) - set(b["ids"])
+        if new:
+            skip.append({"name": c["name"], "why": f"{len(new)} new since brief"}); continue
+        ok.append({"pk": c["pk"], "name": c["name"], "unread": c["unread"]})
+    return {"ok": ok, "skip": skip}
+
+
 def main():
     a = sys.argv
     ctx, clip, mx = opt("--ctx", 2), opt("--clip", 400), opt("--max", 250)
@@ -600,6 +646,7 @@ def main():
                 msgs, first = unread_slice(con, c, ctx)
                 if msgs and not (c.get("system_only") or c.get("after_me")):
                     scope.append((c, msgs, first))
+        save_brief_state(scope, mx)
         if not scope:
             p("Nothing in scope (no unread chats). Try: brief --since 24h")
         new = [(c, m) for c, ms, f in scope for m in ms[f:] if not m["me"] and m["t"] not in SYSTEM and m["t"] != 71]  # 71 = Meta AI
@@ -664,6 +711,9 @@ def main():
             for c, msgs, first in scope:
                 p(render(c, msgs, first, clip, mx))
                 p("")
+    elif cmd == "readable":
+        print(json.dumps(readable(con), ensure_ascii=False))
+        return
     elif cmd == "since":
         t0 = parse_window(a[2])
         for c in chats(False):
