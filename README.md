@@ -93,6 +93,8 @@ On **Linux** there is no WhatsApp Desktop, so the skill uses WhatsApp Web in a s
 - **Sending and mark-read** (`wa_web.mjs`) run in that window over its local DevTools port, with the same approval step
   and draft, chat-name and read-back checks. They rely on WhatsApp Web's internal code, so an update can break them.
 
+The OS is checked first, and platform code is kept apart in `scripts/macos/` and `scripts/linux/`.
+
 ## Quick start
 
 ```bash
