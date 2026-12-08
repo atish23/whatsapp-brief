@@ -1,6 +1,6 @@
 ---
 name: whatsapp-brief
-description: Summarizes WhatsApp Desktop on macOS from its local database (action items, the crux of every chat, links worth opening, top memes) and sends approval-gated replies such as birthday wishes. Use when the user asks to summarize WhatsApp, read unread chats, catch up on a group or a day, find shared links, or reply/wish someone on WhatsApp.
+description: Summarizes WhatsApp (Desktop on macOS, WhatsApp Web on Linux) from a local database (action items, the crux of every chat, links worth opening, top memes) and sends approval-gated replies such as birthday wishes. Use when the user asks to summarize WhatsApp, read unread chats, catch up on a group or a day, find shared links, or reply/wish someone on WhatsApp.
 license: MIT
 compatibility: macOS with WhatsApp Desktop (logged in, running). Python 3 stdlib. Sending needs the cua-driver CLI.
 metadata:
@@ -18,6 +18,20 @@ read unless you run `mark-read` afterwards), never writes to the database, and m
 `SKILL_DIR` below means the folder containing this file. Typical installs: `~/.claude/skills/whatsapp-brief`
 (Claude Code), `~/.gemini/config/skills/whatsapp-brief` (Antigravity), `~/.hermes/skills/productivity/whatsapp-brief` (Hermes).
 In Claude Code, `${CLAUDE_SKILL_DIR}` points to it.
+
+## Linux
+There is no desktop app, so `wa_db.py` first runs `wa_sync.mjs` (Node >= 22.13), which copies WhatsApp Web's data into
+`$XDG_RUNTIME_DIR/whatsapp-brief` and opens the WhatsApp window if it is closed. Same read commands, nothing marked read.
+- WhatsApp Web runs in its own Chrome/Chromium profile (`~/.local/share/whatsapp-brief/chrome-profile`). First run: the
+  user scans the QR code in that window. Its DevTools port is on 127.0.0.1, so any local program can control that window
+  while it is open.
+- A first run takes about 40 s (browser start), later ones a few seconds. Skip the `open -a` and Full Disk Access advice.
+- Only the most-reacted images are downloaded (from WhatsApp, for the memes section). Locked chats are skipped.
+- `wa.py send` and `wa.py mark-read` work with the same approval rules; cua-driver is not needed. `send` opens the chat
+  (which marks it read), types, reads the text back, presses Send, confirms, and closes the chat. Test sends: `You`.
+  `mark-read` uses the chat list's own "Mark as read" and opens nothing. The cua-driver pitfalls below are macOS only.
+- Don't leave a chat open in that window: new messages in an open chat are marked read.
+- If `wa_sync` fails with a JavaScript error, a WhatsApp Web update probably renamed an internal module.
 
 ## When to use
 - "Summarize my WhatsApp", "what did I miss", "read my unread messages"

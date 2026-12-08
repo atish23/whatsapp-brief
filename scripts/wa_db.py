@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""WhatsApp (macOS desktop app) unread reader -- straight from the local DB, READ-ONLY.
+"""WhatsApp unread reader -- straight from a local DB, READ-ONLY.
+
+macOS reads the desktop app's own database. Linux has no desktop app: wa_sync.mjs first copies WhatsApp Web's
+data into a database of the same shape (in $XDG_RUNTIME_DIR, cleared at logout), then everything below is shared.
 
 Never opens a chat, never marks anything read, no UI, no screenshots. Token-lean output.
 
@@ -21,9 +24,14 @@ pointer). System events (type 6/10/59) don't count. If the app is not running / 
 """
 import json, os, re, plistlib, sqlite3, subprocess, sys, time
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
-from datetime import datetime
+from datetime import datetime, timedelta
 
-BASE = os.path.expanduser("~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared")
+LINUX = sys.platform.startswith("linux")
+if LINUX:
+    os.umask(0o077)  # everything written here is private chat content
+    BASE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache"), "whatsapp-brief")
+else:
+    BASE = os.path.expanduser("~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared")
 EPOCH = 978307200  # Core Data epoch (2001-01-01)
 SYSTEM = {6, 10, 58, 59}  # group events, calls, misc system rows: never counted as unread
 TEMPLATE = {32, 41, 42, 43}  # business template messages (buttons/headers) -> spam signal
@@ -43,6 +51,36 @@ def db(name="ChatStorage.sqlite"):
     con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)  # NOT immutable: must see the WAL
     con.row_factory = sqlite3.Row
     return con
+
+
+def sync(since=None, chat=None, last=0):
+    """Linux only: refresh the mirror database from WhatsApp Web (opens its window if needed)."""
+    cmd = ["node", os.path.join(os.path.dirname(os.path.realpath(__file__)), "wa_sync.mjs"), BASE]
+    if since:
+        cmd += ["--since", str(int(since))]
+    if chat:
+        cmd += ["--chat", chat, "--last", str(last)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        sys.exit("wa_sync: timed out after 10 min")
+    if r.returncode:
+        sys.exit(r.stderr.strip() or "wa_sync failed")
+
+
+def day_start(day):
+    """today | yesterday | YYYY-MM-DD -> local midnight."""
+    base = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    return base if day == "today" else base - timedelta(days=1) if day == "yesterday" else datetime.strptime(day, "%Y-%m-%d")
+
+
+def shrink(src, dst, px, quality):
+    cmd = (["magick", src, "-thumbnail", f"{px}x{px}>", "-quality", str(quality), dst] if LINUX else
+           ["sips", "-Z", str(px), "-s", "format", "jpeg", "-s", "formatOptions", str(quality), src, "--out", dst])
+    try:
+        subprocess.run(cmd, capture_output=True)
+    except FileNotFoundError:
+        pass  # no resizer: callers fall back to the original file
 
 
 def ts(x):
@@ -408,7 +446,7 @@ def render(chat, msgs, first, clip=400, mx=250, total_hint=None):
         return out[0] + " (only system events: joins/settings; nothing to read)"
     n_body = sum(1 for m in body if not m["me"] and m["t"] not in SYSTEM)
     if chat["unread"] > 0 and not msgs:
-        out.append("(no messages found locally: history not synced to this Mac)")
+        out.append("(no messages found locally: history not synced to this computer)")
     elif chat["unread"] > 0 and n_body < chat["unread"] and first == 0 and not head:
         out.append(f"(only {n_body}/{chat['unread']} unread messages stored locally)")
     if dropped:
@@ -448,7 +486,7 @@ def gallery(items, outd):
     import base64, html
     def uri(f, maxpx):
         tmp = f + f".{maxpx}.jpg"
-        subprocess.run(["sips", "-Z", str(maxpx), "-s", "format", "jpeg", "-s", "formatOptions", "55", f, "--out", tmp], capture_output=True)
+        shrink(f, tmp, maxpx, 55)
         return "data:image/jpeg;base64," + base64.b64encode(open(tmp if os.path.exists(tmp) else f, "rb").read()).decode()
     cards = "".join(
         f'<figure data-hermes-send="Show this WhatsApp image: {html.escape(full)}" title="Show full size in chat">'
@@ -489,7 +527,7 @@ def parse_window(s):
 
 
 def health():
-    running = subprocess.run(["pgrep", "-x", "WhatsApp"], capture_output=True).returncode == 0
+    running = LINUX or subprocess.run(["pgrep", "-x", "WhatsApp"], capture_output=True).returncode == 0  # Linux: sync just succeeded
     con = db()
     newest = con.execute("select max(ZMESSAGEDATE) from ZWAMESSAGE").fetchone()[0]
     age = (time.time() - EPOCH - (newest or 0)) / 3600
@@ -555,6 +593,10 @@ def main():
     grep = (opt("--grep", "", str) or "").lower()
     inc_spam, all_types, no_tx = flag("--include-spam"), flag("--all-types"), flag("--no-transcript")
     cmd = a[1] if len(a) > 1 else "list"
+    if LINUX and cmd in ("health", "list", "digest", "read", "brief", "since", "readable"):
+        t = (day_start(day).timestamp() if day and cmd == "brief" else parse_window(since) if since else
+             parse_window(a[2]) if cmd == "since" and len(a) > 2 else None)
+        sync(t, a[2] if cmd == "read" and len(a) > 2 else None, last)
     con = db()
     buf = []
     p = buf.append
@@ -622,9 +664,7 @@ def main():
         scope = []  # (chat, msgs, first_unread_idx)
         t1 = None
         if day:
-            from datetime import timedelta
-            base = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-            d0 = base if day == "today" else base - timedelta(days=1) if day == "yesterday" else datetime.strptime(day, "%Y-%m-%d")
+            d0 = day_start(day)
             t0, t1 = d0.timestamp(), (d0 + timedelta(days=1)).timestamp()
             since = f"{d0:%a %d %b}"
         if since:
@@ -694,8 +734,7 @@ def main():
                 shutil.copy2(path, dst)
                 thumb = os.path.join(outd, f"thumb_{ts(m['d']):%m%d_%H%M}_{m['id']}.jpg")
                 if m["t"] in (1, 20):  # small preview for the chat; full-size copy stays next to it
-                    subprocess.run(["sips", "-Z", "240", "-s", "format", "jpeg", "-s", "formatOptions", "60", dst, "--out", thumb],
-                                   capture_output=True)
+                    shrink(dst, thumb, 240, 60)
                 if m["t"] in (1, 20):
                     gal.append((thumb, dst, f"{c['name'][:22]} · {eng(m).strip(' {}')}"))
                 path = dst

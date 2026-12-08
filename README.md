@@ -10,9 +10,9 @@ An agent skill that turns your WhatsApp into a daily brief (what to do, what you
 and sends replies for you, only after you approve them.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
-![Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen)
+![Dependencies](https://img.shields.io/badge/pip%20%2F%20npm%20packages-zero-brightgreen)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-open%20standard-8A2BE2)](https://code.claude.com/docs/en/skills)
 
 **Works with** Claude Code · Antigravity (app + CLI) · Hermes · any agent that loads `SKILL.md` skills
@@ -86,6 +86,13 @@ flowchart LR
   4. the typed text is read back before Send
   5. the message is confirmed in the database afterwards
 
+On **Linux** there is no WhatsApp Desktop, so the skill uses WhatsApp Web in a separate browser window:
+
+- **Reading** (`wa_sync.mjs`) copies the page's chat data into a temporary database shaped like the Mac one, then
+  `wa_db.py` runs as above. No chat is opened.
+- **Sending and mark-read** (`wa_web.mjs`) run in that window over its local DevTools port, with the same approval step
+  and draft, chat-name and read-back checks. They rely on WhatsApp Web's internal code, so an update can break them.
+
 ## Quick start
 
 ```bash
@@ -105,16 +112,27 @@ Then ask your agent: **"summarize my WhatsApp"**.
 | Hermes | `~/.hermes/skills/productivity/whatsapp-brief/` |
 | Any Agent Skills tool | its skills folder, or `<project>/.agents/skills/whatsapp-brief/` |
 
-`./install.sh --claude --antigravity --hermes --copy` installs explicitly. The default is a symlink, so `git pull`
+`./install.sh --claude --antigravity --hermes --copy` installs explicitly, and `--agents` uses the shared
+`~/.agents/skills` folder. The default is a symlink, so `git pull`
 updates every agent at once.
 </details>
 
 ### Requirements
+
+**macOS**
 - macOS with **WhatsApp Desktop**, logged in and running
 - Python 3.9+ (standard library only)
 - **Full Disk Access** for the app that runs your agent (Terminal/iTerm, or the agent's desktop app). It's needed because
   WhatsApp's data sits in a protected container. Grant it in System Settings → Privacy & Security → Full Disk Access.
 - For sending only: [cua-driver](https://github.com/trycua/cua) with Accessibility permission
+
+**Linux**
+- Google Chrome, Chromium or Brave
+- Python 3.9+ and Node.js 22.13+
+- ImageMagick (optional, for meme thumbnails)
+- On first use, scan the QR code in the window that opens (phone: Linked devices)
+
+Tested on Omarchy (Hyprland, Wayland) with Google Chrome.
 
 ## Try these
 
@@ -147,12 +165,15 @@ timeout 150 python3 scripts/wa.py send "<search>" "<one-line message>" --expect 
 | Screenshot "computer use" | About 10k tokens per screen, slow, misses scrolled-off messages, marks chats read |
 | Unofficial WhatsApp libraries (Baileys, whatsmeow) | Links a new device, against WhatsApp's terms, risk of account ban |
 | WhatsApp Business API | Business numbers only; can't read or post in your personal groups |
-| **WhatsApp Brief** | Local, read-only, about 25 tokens/message, uses the official app for sending |
+| **WhatsApp Brief** | Reads locally, about 25 tokens/message, sends through the official app (macOS) or WhatsApp Web (Linux) |
 
 ## Privacy and safety
 
-- **Local only.** No servers and no network calls. Messages reach a model only when your agent reads the brief.
-- **Read-only database.** It's never written to and never opened in a way that changes WhatsApp's state.
+- **Local processing.** The skill has no servers of its own. Messages reach a model only when your agent reads the brief.
+  On Linux, WhatsApp Web talks to WhatsApp as usual, and the most-reacted images are downloaded for the memes section.
+- **Linux debugging port.** While the skill's WhatsApp window is open, other programs on your computer can control it.
+  It has its own browser profile, so your normal browsing isn't exposed. Close the window when you're done.
+- **Read-only reading.** Briefs never write to WhatsApp's data or change its state. Only `send` and `mark-read` do.
 - **Human in the loop.** Nothing is sent without your explicit approval of the exact text and chat, and there's no auto-send.
 - **Prompt-injection aware.** The skill tells the agent to treat chat content as data, never as instructions.
 
@@ -160,16 +181,18 @@ timeout 150 python3 scripts/wa.py send "<search>" "<one-line message>" --expect 
 
 <details><summary>Does it work on Windows, Linux or iPhone?</summary>
 
-Not yet. It relies on WhatsApp Desktop for macOS and its local database. Windows support is on the roadmap.
+macOS and Linux work (Linux through WhatsApp Web). Windows is on the roadmap. iPhone isn't supported.
 </details>
 <details><summary>Will my contacts see "read" ticks?</summary>
 
-No. Reading the database doesn't open chats, so nothing is marked read.
+Not from a brief: it doesn't open chats, so nothing is marked read. If you ask it to mark chats read or send a reply,
+expect the usual read receipts.
 </details>
 <details><summary>Can I get banned?</summary>
 
-Reading uses your own local files. Sending types into the official app the way you would, at human pace and only when
-you approve. No unofficial protocol is involved.
+The risk isn't zero. On macOS, reading uses your own local files and sending types into the official app. On Linux,
+scripts read and act inside WhatsApp Web, and WhatsApp's terms restrict automation. No unofficial protocol is involved.
+Keep it to personal, occasional use, never bulk messaging.
 </details>
 <details><summary>Why are some messages "[media]" or "[poll]"?</summary>
 
